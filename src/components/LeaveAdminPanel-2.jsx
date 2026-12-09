@@ -228,6 +228,13 @@ export default function LeaveAdminPanel() {
   const [rolloverModal, setRolloverModal] = useState(null) // admin: view an employee's rollover detail
   const [employees, setEmployees] = useState([])
 
+  // Admin → Requests → "+ Add leave for employee" (e.g. sick leave)
+  const emptyAddLeave = { userId: '', typeId: '', start: '', end: '', note: '' }
+  const [addLeaveModal, setAddLeaveModal] = useState(false)
+  const [addLeaveForm,  setAddLeaveForm]  = useState(emptyAddLeave)
+  const [addLeaveDays,  setAddLeaveDays]  = useState(null) // working-day preview
+  const [addLeaveBusy,  setAddLeaveBusy]  = useState(false)
+
   const [requests, setRequests] = useState([])
   const [reqFilter, setReqFilter] = useState('pending')
   const [actionModal, setActionModal] = useState(null)
@@ -672,6 +679,53 @@ export default function LeaveAdminPanel() {
       showToast(e.message, 'error')
     } finally {
       setDeleteBusy(false)
+    }
+  }
+
+  // Preview the working days the database will count (weekends and
+  // public holidays excluded — the same calculation it applies on save).
+  useEffect(() => {
+    const { start, end } = addLeaveForm
+    if (!addLeaveModal || !start || !end || end < start) { setAddLeaveDays(null); return }
+    let cancelled = false
+    supabase.rpc('calculate_leave_days', { p_start: start, p_end: end })
+      .then(({ data, error }) => { if (!cancelled) setAddLeaveDays(error ? null : Number(data)) })
+    return () => { cancelled = true }
+  }, [addLeaveModal, addLeaveForm.start, addLeaveForm.end])
+
+  // Recorded as approved via api/add-leave.js, which goes through the
+  // normal approval triggers so balances update exactly as usual.
+  const addLeaveForEmployee = async () => {
+    const f = addLeaveForm
+    if (!f.userId) { showToast('Pick an employee', 'error'); return }
+    if (!f.typeId) { showToast('Pick a leave type', 'error'); return }
+    if (!f.start || !f.end) { showToast('Pick a start and end date', 'error'); return }
+    if (f.end < f.start) { showToast("End date can't be before the start date", 'error'); return }
+    setAddLeaveBusy(true)
+    try {
+      const { data: { session } } = await supabase.auth.getSession()
+      const res = await fetch('/api/add-leave', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${session?.access_token ?? ''}`,
+        },
+        body: JSON.stringify({
+          userId: f.userId, leaveTypeId: f.typeId,
+          start: f.start, end: f.end, note: f.note,
+        }),
+      })
+      const body = await res.json().catch(() => ({}))
+      if (!res.ok) throw new Error(body.error || `Could not add leave (${res.status})`)
+      const { name, type, days } = body.data
+      showToast(`${type} added for ${name} — ${days} working day${days === 1 ? '' : 's'}`)
+      setAddLeaveModal(false)
+      setAddLeaveForm(emptyAddLeave)
+      await Promise.all([loadRequests(), loadAllowances(alYear)])
+    } catch (e) {
+      showToast(e.message, 'error')
+    } finally {
+      setAddLeaveBusy(false)
     }
   }
 
@@ -1242,6 +1296,12 @@ export default function LeaveAdminPanel() {
                 <div>
                   <div style={{ fontSize: 15, fontWeight: 500 }}>Leave requests</div>
                   <div style={{ fontSize: 13, color: '#6b7280', marginTop: 2 }}>Review and approve or reject employee requests</div>
+                  <div style={{ marginTop: 10 }}>
+                    <Btn size="sm" variant="primary" onClick={() => {
+                      setAddLeaveForm(emptyAddLeave)
+                      setAddLeaveModal(true)
+                    }}>+ Add leave for employee</Btn>
+                  </div>
                 </div>
                 <div style={{ display: 'flex', gap: 4, padding: 3, background: '#f3f4f6', borderRadius: 8 }}>
                   {[
@@ -2570,6 +2630,57 @@ export default function LeaveAdminPanel() {
             </div>
           </div>
         )}
+      </Modal>
+
+      {/* ── Add leave for employee ── */}
+      <Modal open={addLeaveModal} onClose={() => !addLeaveBusy && setAddLeaveModal(false)} title="Add leave for employee">
+        <div style={{ fontSize: 12, color: '#6b7280', background: '#f9fafb', borderRadius: 8, padding: '0.6rem 0.85rem', marginBottom: '1rem', border: '0.5px solid #e5e7eb', lineHeight: 1.6 }}>
+          For absences the employee can't request themselves, such as sickness. It's recorded as
+          approved, shows on the team calendar and comes off their balance like any approved leave.
+        </div>
+        <Field label="Employee">
+          <select style={selectStyle} value={addLeaveForm.userId}
+            onChange={e => setAddLeaveForm(f => ({ ...f, userId: e.target.value }))}>
+            <option value="">Select an employee…</option>
+            {employees.map(e => <option key={e.id} value={e.id}>{e.full_name}</option>)}
+          </select>
+        </Field>
+        <Field label="Leave type">
+          <select style={selectStyle} value={addLeaveForm.typeId}
+            onChange={e => setAddLeaveForm(f => ({ ...f, typeId: e.target.value }))}>
+            <option value="">Select a leave type…</option>
+            {leaveTypes.map(t => <option key={t.id} value={t.id}>{t.name}</option>)}
+          </select>
+        </Field>
+        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
+          <Field label="First day off">
+            <input type="date" style={inputStyle} value={addLeaveForm.start}
+              onChange={e => setAddLeaveForm(f => ({ ...f, start: e.target.value, end: f.end && f.end < e.target.value ? e.target.value : f.end }))} />
+          </Field>
+          <Field label="Last day off">
+            <input type="date" style={inputStyle} value={addLeaveForm.end} min={addLeaveForm.start || undefined}
+              onChange={e => setAddLeaveForm(f => ({ ...f, end: e.target.value }))} />
+          </Field>
+        </div>
+        <div style={{ fontSize: 11, color: '#9ca3af', margin: '-0.4rem 0 0.75rem' }}>
+          The last day off, not the day they're back.
+        </div>
+        {addLeaveDays != null && (
+          <div style={{ fontSize: 12, color: '#065f46', background: '#d1fae5', border: '0.5px solid #6ee7b7', borderRadius: 8, padding: '0.5rem 0.75rem', marginBottom: '0.75rem' }}>
+            {addLeaveDays} working day{addLeaveDays === 1 ? '' : 's'} (weekends and public holidays not counted)
+          </div>
+        )}
+        <Field label="Note (optional)">
+          <input style={inputStyle} value={addLeaveForm.note} maxLength={500}
+            onChange={e => setAddLeaveForm(f => ({ ...f, note: e.target.value }))}
+            placeholder="e.g. Fit note received 1 Dec" />
+        </Field>
+        <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end', borderTop: '0.5px solid #e5e7eb', paddingTop: '1rem' }}>
+          <Btn size="sm" onClick={() => setAddLeaveModal(false)} disabled={addLeaveBusy}>Cancel</Btn>
+          <Btn size="sm" variant="primary" onClick={addLeaveForEmployee} disabled={addLeaveBusy}>
+            {addLeaveBusy ? 'Adding…' : 'Add leave'}
+          </Btn>
+        </div>
       </Modal>
 
       {/* ── Delete user confirmation ── */}
