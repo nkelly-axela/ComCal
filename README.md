@@ -143,6 +143,16 @@ Password resets and invites use a **6-digit code** sent by email, not a link. Li
 
 Remove `{{ .ConfirmationURL }}` from all three templates. If it's left in, clicking it signs the person in without setting a password.
 
+## Adding leave for an employee
+
+Admins and managers can record leave on someone's behalf, such as sickness, from **Admin → Requests → + Add leave for employee**. Pick the employee, leave type, first and last day off, and an optional note.
+
+- It's recorded as **approved** straight away and shows on the team calendar.
+- It goes through the normal approval path (`api/add-leave.js` inserts it as pending, then approves it), so the balance checks and deductions are exactly the same as any approved request. If the employee has no allowance for that leave type, or not enough left, it's refused with the reason.
+- Working days exclude weekends and public holidays.
+- It won't double-book: if they already have leave in that period, it says so.
+- The audit log records who added it.
+
 ## Deleting users
 
 Admins (not managers) can delete a user from **Admin → Employees → Delete**. It's a soft delete, so no history is lost:
